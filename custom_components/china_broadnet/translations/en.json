@@ -248,6 +248,9 @@
       },
       "estimated_depletion": {
         "name": "Estimated data depletion date"
+      },
+      "total_general_remaining": {
+        "name": "Total general data remaining"
       }
     },
     "button": {

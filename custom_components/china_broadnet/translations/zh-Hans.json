@@ -248,6 +248,9 @@
       },
       "estimated_depletion": {
         "name": "预计通用流量用尽时间"
+      },
+      "total_general_remaining": {
+        "name": "通用流量总剩余"
       }
     },
     "button": {

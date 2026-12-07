@@ -70,9 +70,9 @@ def package_changes(previous, current):
     return changes
 
 
-def daily_rate(history, now, used, scope):
+def daily_rate(history, now, current, scope, *, decreasing=False):
     """Estimate recent use only while the selected allowance stays comparable."""
-    previous = used
+    previous = current
     baseline = None
     for state in reversed(history):
         if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
@@ -86,7 +86,11 @@ def daily_rate(history, now, used, scope):
             value = float(state.state)
         except TypeError, ValueError:
             break
-        if not math.isfinite(value) or not 0 <= value <= previous:
+        if not math.isfinite(value) or value < 0:
+            break
+        if decreasing and value < previous:
+            break
+        if not decreasing and value > previous:
             break
         baseline = state.last_updated, value
         previous = value
@@ -94,10 +98,11 @@ def daily_rate(history, now, used, scope):
         return None
     time, value = baseline
     days = (now - time).total_seconds() / 86400
-    return (used - value) / days if days >= 1 and used > value else None
+    delta = (value - current) if decreasing else (current - value)
+    return delta / days if days >= 1 and delta > 0 else None
 
 
-def _recorded_rate(hass, entity_id, now, used, scope):
+def _recorded_rate(hass, entity_id, now, current, scope, *, decreasing=False):
     from sqlalchemy.exc import SQLAlchemyError
 
     from homeassistant.components.recorder.history import get_significant_states
@@ -110,7 +115,9 @@ def _recorded_rate(hass, entity_id, now, used, scope):
             [entity_id],
             include_start_time_state=False,
         )
-        return daily_rate(states.get(entity_id, ()), now, used, scope)
+        return daily_rate(
+            states.get(entity_id, ()), now, current, scope, decreasing=decreasing
+        )
     except SQLAlchemyError:
         return None
 
@@ -126,6 +133,8 @@ class UsageInsights:
         self._archive_lock = Lock()
         self._packages = None
         self._scope = None
+        self._remaining_scope = None
+        self._last_total_remaining = None
         self._samples = deque()
         self._spike_active = False
         self._rate = None
@@ -146,15 +155,25 @@ class UsageInsights:
 
         used = data.get("data_used")
         scope = data.get("usage_scope")
+        total_remaining = data.get("total_general_remaining")
+        remaining_scope = data.get("remaining_scope")
         if (
             scope != self._scope
+            or remaining_scope != self._remaining_scope
             or used is None
             or (self._samples and used < self._samples[-1][1])
+            or (
+                total_remaining is not None
+                and self._last_total_remaining is not None
+                and total_remaining > self._last_total_remaining
+            )
         ):
             self._scope = scope
+            self._remaining_scope = remaining_scope
             self._samples.clear()
             self._spike_active = False
             self._rate = self._rate_at = None
+        self._last_total_remaining = total_remaining
         if used is not None and scope is not None:
             self._observe_spike(now, used)
             await self._async_estimate(data, now, used, scope)
@@ -210,18 +229,43 @@ class UsageInsights:
     async def _async_estimate(self, data, now, used, scope):
         if "recorder" not in self.hass.config.components:
             return
+        total_remaining = data.get("total_general_remaining")
+        remaining_scope = data.get("remaining_scope")
         if self._rate_at is None or now - self._rate_at >= timedelta(hours=1):
-            entity_id = er.async_get(self.hass).async_get_entity_id(
-                "sensor", DOMAIN, f"{self.entry_id}_data_used"
-            )
-            if entity_id is None:
-                return
+            registry = er.async_get(self.hass)
+            rate = None
+            if total_remaining is not None and remaining_scope is not None:
+                total_entity = registry.async_get_entity_id(
+                    "sensor", DOMAIN, f"{self.entry_id}_total_general_remaining"
+                )
+                if total_entity is not None:
+                    rate = await get_instance(self.hass).async_add_executor_job(
+                        lambda: _recorded_rate(
+                            self.hass,
+                            total_entity,
+                            now,
+                            total_remaining,
+                            remaining_scope,
+                            decreasing=True,
+                        )
+                    )
+            if rate is None:
+                entity_id = registry.async_get_entity_id(
+                    "sensor", DOMAIN, f"{self.entry_id}_data_used"
+                )
+                if entity_id is not None:
+                    rate = await get_instance(self.hass).async_add_executor_job(
+                        _recorded_rate, self.hass, entity_id, now, used, scope
+                    )
             self._rate_at = now
-            self._rate = await get_instance(self.hass).async_add_executor_job(
-                _recorded_rate, self.hass, entity_id, now, used, scope
-            )
+            self._rate = rate
         if self._rate:
-            days = data["data_remaining"] / self._rate
+            remaining = (
+                total_remaining
+                if total_remaining is not None
+                else data["data_remaining"]
+            )
+            days = remaining / self._rate
             data["remaining_days"] = round(days, 2)
             try:
                 data["estimated_depletion"] = now + timedelta(days=days)

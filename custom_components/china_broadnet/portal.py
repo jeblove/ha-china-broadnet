@@ -713,6 +713,8 @@ class PortalClient:
         packages = _packages(rows, now, rejected) if isinstance(rows, list) else {}
         traffic = _traffic(packages, self._packages)
         scope = None
+        total_general_remaining = None
+        remaining_scope = None
         if traffic:
             selected = [
                 (
@@ -726,6 +728,31 @@ class PortalClient:
                 and (self._packages is None or pack["name"] in self._packages)
             ]
             scope = hashlib.sha256(json.dumps(sorted(selected)).encode()).hexdigest()
+            rollover_kib = sum(
+                pack["remaining"]
+                for pack in packages.values()
+                if pack["category"] == "rollover"
+            )
+            total_general_remaining = (
+                traffic["data_remaining"] + rollover_kib * 1024 / 1_000_000_000
+            )
+            remaining_packages = [
+                (
+                    pack["category"],
+                    pack["name"],
+                    pack["start"].isoformat(),
+                    pack["end"].isoformat(),
+                )
+                for pack in packages.values()
+                if (
+                    pack["category"] == "general"
+                    and (self._packages is None or pack["name"] in self._packages)
+                )
+                or pack["category"] == "rollover"
+            ]
+            remaining_scope = hashlib.sha256(
+                json.dumps(sorted(remaining_packages)).encode()
+            ).hexdigest()
         missing_sections = []
         if not isinstance(rows, list):
             missing_sections.append("resources")
@@ -736,7 +763,9 @@ class PortalClient:
         return {
             "balance": balance,
             **traffic,
+            "total_general_remaining": total_general_remaining,
             "usage_scope": scope,
+            "remaining_scope": remaining_scope,
             "package_rejections": dict(rejected),
             **_traffic_pace(traffic, now),
             "directed_usage_percent": _directed_usage(packages, now),

@@ -15,6 +15,7 @@ from homeassistant.const import (
     UnitOfTime,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -57,6 +58,14 @@ TRAFFIC_RATIOS = (
 )
 
 PORTAL_SENSORS = (
+    SensorEntityDescription(
+        key="total_general_remaining",
+        translation_key="total_general_remaining",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.GIGABYTES,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=3,
+    ),
     *(
         SensorEntityDescription(
             key=key,
@@ -166,8 +175,31 @@ async def async_setup_entry(
 
     @callback
     def add_packages():
+        packages = coordinator.data.get("packages", {})
+        if coordinator.data.get("resources_ok"):
+            active_keys = {
+                key for key, pack in packages.items() if pack["category"] != "general"
+            }
+            registry = er.async_get(hass)
+            prefix = f"{entry.entry_id}_package_"
+            for entity_entry in er.async_entries_for_config_entry(
+                registry, entry.entry_id
+            ):
+                if (
+                    entity_entry.domain != "sensor"
+                    or not entity_entry.unique_id.startswith(prefix)
+                ):
+                    continue
+                package_key = (
+                    entity_entry.unique_id[len(prefix) :]
+                    .removesuffix("_expiry")
+                    .removesuffix("_usage_percent")
+                )
+                if package_key not in active_keys:
+                    registry.async_remove(entity_entry.entity_id)
+                    added.discard(package_key)
         entities = []
-        for key, package in coordinator.data.get("packages", {}).items():
+        for key, package in packages.items():
             if key in added or package["category"] == "general":
                 continue
             added.add(key)
@@ -207,7 +239,11 @@ class BroadnetSensor(CoordinatorEntity[UsageCoordinator], SensorEntity):
         key = self.entity_description.key
         if key in ("query_status", "balance_updated", "resources_updated"):
             return getattr(self.coordinator, key)
-        if key in (*TRAFFIC_RATIOS, "estimated_depletion") or (
+        if key in (
+            *TRAFFIC_RATIOS,
+            "estimated_depletion",
+            "total_general_remaining",
+        ) or (
             key in TRAFFIC_KEYS and self.coordinator.entry.data["source"] == "portal"
         ):
             data = self.coordinator.data
@@ -242,6 +278,10 @@ class BroadnetSensor(CoordinatorEntity[UsageCoordinator], SensorEntity):
                 "missing_sections": self.coordinator.data.get("missing_sections", [])
             }
         if key == "data_used" and (scope := self.coordinator.data.get("usage_scope")):
+            return {"usage_scope": scope}
+        if key == "total_general_remaining" and (
+            scope := self.coordinator.data.get("remaining_scope")
+        ):
             return {"usage_scope": scope}
         if key == "previous_bill" and (
             cycle := self.coordinator.data.get("previous_bill_cycle")

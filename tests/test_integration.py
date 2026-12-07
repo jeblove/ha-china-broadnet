@@ -310,6 +310,17 @@ async def test_portal_setup_refresh_and_reauth(hass, aioclient_mock, freezer):
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert aioclient_mock.call_count == 1
+    assert state(hass, entry, "query_status") == "connection_failed"
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+    for _ in range(2):
+        aioclient_mock.clear_requests()
+        aioclient_mock.post(
+            url, json={"status": "701"}, headers={"content-type": "application/json"}
+        )
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+
     (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert flow["step_id"] == "reauth_confirm"
 
@@ -328,6 +339,7 @@ async def test_portal_setup_refresh_and_reauth(hass, aioclient_mock, freezer):
 
 async def test_h5_sms_login_and_reauthentication(hass, aioclient_mock, freezer):
     """Only user submission sends an SMS and HA reuses the verified session."""
+
     from custom_components.china_broadnet.portal import H5_ORIGIN
     from homeassistant.components import webhook
     from homeassistant.util.aiohttp import MockRequest
@@ -549,10 +561,11 @@ async def test_h5_sms_login_and_reauthentication(hass, aioclient_mock, freezer):
     assert hass.states.get(status_id).attributes["missing_sections"] == ["resources"]
     assert state(hass, entry, "resources_updated") == resource_timestamp
 
-    aioclient_mock.clear_requests()
-    aioclient_mock.post(balance_url, json={"status": "701"}, headers=headers)
-    await entry.runtime_data.async_refresh()
-    await hass.async_block_till_done()
+    for _ in range(3):
+        aioclient_mock.clear_requests()
+        aioclient_mock.post(balance_url, json={"status": "701"}, headers=headers)
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
     (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert flow["step_id"] == "h5_start"
     assert state(hass, entry, "query_status") == "auth_expired"
@@ -1040,3 +1053,103 @@ async def test_portal_month_rollover_and_saved_entry_startup(
     assert snapshots[0]["month"] == "2026-11"
     assert snapshots[0]["readings"]["data_used"]["value"] == prior_used
     assert all("/login/" not in str(call[1]) for call in aioclient_mock.mock_calls)
+
+
+async def test_transient_auth_recovery_and_stale_package_cleanup(
+    hass, aioclient_mock, freezer
+):
+    """Tolerate transient 701 auth errors and clean up expired package entities."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.china_broadnet.portal import H5_ORIGIN
+
+    freezer.move_to("2026-11-30 15:00:00")
+    url = f"{H5_ORIGIN}/contact-web/api/busi/qryBillInfo"
+    headers = {"content-type": "application/json"}
+    directed = {
+        "busiType": "5",
+        "discntName": "示例定向月包",
+        "itemName": "定向流量",
+        "discntCode": "D1",
+        "itemId": "I1",
+        "startTime": "2026-11-01 00:00:00",
+        "endTime": "2026-12-01 00:00:00",
+        "balance": "1048576",
+        "highFee": "2097152",
+    }
+    general = {
+        "busiType": "5",
+        "discntName": "示例通用包",
+        "itemName": "通用流量",
+        "startTime": "2026-11-01 00:00:00",
+        "endTime": "2026-12-01 00:00:00",
+        "balance": "1048576",
+        "highFee": "2097152",
+    }
+    aioclient_mock.post(
+        url, headers=headers, json={"status": "000000", "data": {"balance": "500"}}
+    )
+    mock_resources(aioclient_mock, url, [general, directed])
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Cleanup Test",
+        data={
+            "source": "portal",
+            "portal_mode": "h5",
+            "account": "19200000000",
+            "session": "example-session",
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    directed_id = next(
+        key
+        for key, pack in entry.runtime_data.data["packages"].items()
+        if pack["category"] == "directed"
+    )
+    registry = er.async_get(hass)
+    assert registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_package_{directed_id}"
+    )
+
+    # Single transient 701 should not trigger auth_expired or remove package entities.
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(url, headers=headers, json={"status": "701"})
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert state(hass, entry, "query_status") == "connection_failed"
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_package_{directed_id}"
+    )
+
+    # Subsequent success resets the auth-failure counter and removes expired packages.
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(
+        url, headers=headers, json={"status": "000000", "data": {"balance": "500"}}
+    )
+    mock_resources(aioclient_mock, url, [general])
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert state(hass, entry, "query_status") == "success"
+    assert entry.runtime_data._auth_failures == 0
+    assert (
+        registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{entry.entry_id}_package_{directed_id}"
+        )
+        is None
+    )
+    assert (
+        registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{entry.entry_id}_package_{directed_id}_expiry"
+        )
+        is None
+    )
+    assert (
+        registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{entry.entry_id}_package_{directed_id}_usage_percent"
+        )
+        is None
+    )

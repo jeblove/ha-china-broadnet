@@ -22,6 +22,7 @@ from .portal import PortalAuthError, PortalChallengeError, PortalClient, PortalE
 from .usage import SHANGHAI, current_values, report_window
 
 type BroadnetEntry = ConfigEntry[UsageCoordinator]
+AUTH_FAILURE_THRESHOLD = 3
 
 
 class UsageCoordinator(DataUpdateCoordinator[dict]):
@@ -55,6 +56,7 @@ class UsageCoordinator(DataUpdateCoordinator[dict]):
         )
         self.insights = UsageInsights(hass, entry.entry_id) if portal else None
         self.query_status = "pending"
+        self._auth_failures = 0
         self._query_running = False
         self._next_manual_refresh = 0.0
         self.balance_updated = None
@@ -96,6 +98,10 @@ class UsageCoordinator(DataUpdateCoordinator[dict]):
             try:
                 data = await self._portal.async_read()
             except PortalAuthError as err:
+                self._auth_failures += 1
+                if self._auth_failures < AUTH_FAILURE_THRESHOLD:
+                    self._async_set_failure_status("connection_failed")
+                    raise UpdateFailed(str(err)) from err
                 self._async_set_failure_status("auth_expired")
                 raise ConfigEntryAuthFailed("Refresh the website session") from err
             except PortalChallengeError as err:
@@ -107,6 +113,7 @@ class UsageCoordinator(DataUpdateCoordinator[dict]):
                 raise UpdateFailed(str(err)) from err
             finally:
                 self._query_running = False
+            self._auth_failures = 0
             self.balance_updated = data["balance_at"]
             if data["resources_ok"]:
                 self.resources_updated = data["resources_at"]

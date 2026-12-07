@@ -124,3 +124,64 @@ async def test_estimate_reads_real_recorder_history(recorder_mock, hass, freezer
     await insights._async_estimate(data, NOW, 14, "one")
     assert data["remaining_days"] == 2.5
     assert data["estimated_depletion"] == NOW + timedelta(days=2.5)
+
+
+def test_estimate_supports_decreasing_total_remaining():
+    def sample(days, state, scope="rem"):
+        return SimpleNamespace(
+            state=state,
+            last_updated=NOW - timedelta(days=days),
+            attributes={"usage_scope": scope, "unit_of_measurement": "GB"},
+        )
+
+    history = [sample(6, "30"), sample(4, "26"), sample(1, "20")]
+    assert daily_rate(history, NOW, 18, "rem", decreasing=True) == 2
+    assert daily_rate([sample(0.5, "20")], NOW, 18, "rem", decreasing=True) is None
+    assert (
+        daily_rate(
+            [*history, sample(0.5, "20", "other")], NOW, 18, "rem", decreasing=True
+        )
+        is None
+    )
+    assert (
+        daily_rate([*history, sample(0.5, "15")], NOW, 18, "rem", decreasing=True)
+        is None
+    )
+
+
+async def test_insights_estimates_from_total_general_remaining_recorder(
+    recorder_mock, hass, freezer
+):
+    """Estimate remaining days from total_general_remaining when data_used is 0."""
+    from homeassistant.helpers import entity_registry as er
+
+    entry_id = "rollover_entry"
+    registry = er.async_get(hass)
+    entity_entry = registry.async_get_or_create(
+        "sensor",
+        "china_broadnet",
+        f"{entry_id}_total_general_remaining",
+    )
+    attributes = {"usage_scope": "rem_scope", "unit_of_measurement": "GB"}
+    freezer.move_to(NOW - timedelta(days=2))
+    hass.states.async_set(entity_entry.entity_id, "20.48", attributes)
+    await hass.async_block_till_done()
+    await recorder_mock.async_block_till_done()
+
+    freezer.move_to(NOW)
+    insights = UsageInsights(hass, entry_id)
+    data = {
+        "packages": {},
+        "resources_ok": True,
+        "usage_scope": "used_scope",
+        "remaining_scope": "rem_scope",
+        "data_used": 0.0,
+        "data_remaining": 10.24,
+        "total_general_remaining": 16.384,
+        "monthly_spend": 0.0,
+        "voice_remaining": 30,
+    }
+    await insights.async_apply(data, NOW)
+    assert data["remaining_days"] == pytest.approx(8.0)
+    assert data["estimated_depletion"] == NOW + timedelta(days=8.0)
+    await insights.store.async_remove()
