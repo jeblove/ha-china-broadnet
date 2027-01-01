@@ -99,7 +99,12 @@ class UsageCoordinator(DataUpdateCoordinator[dict]):
                 data = await self._portal.async_read()
             except PortalAuthError as err:
                 self._auth_failures += 1
-                if self._auth_failures < AUTH_FAILURE_THRESHOLD:
+                # Setup retries create a new coordinator, so don't let the
+                # counter hide an expired session from the reauth flow.
+                if (
+                    self.data is not None
+                    and self._auth_failures < AUTH_FAILURE_THRESHOLD
+                ):
                     self._async_set_failure_status("connection_failed")
                     raise UpdateFailed(str(err)) from err
                 self._async_set_failure_status("auth_expired")

@@ -1133,6 +1133,37 @@ async def test_portal_month_rollover_and_saved_entry_startup(
     assert all("/login/" not in str(call[1]) for call in aioclient_mock.mock_calls)
 
 
+async def test_setup_auth_failure_starts_reauth(hass, aioclient_mock, freezer):
+    """An expired session must not leave the entry retrying setup forever."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.china_broadnet.portal import H5_ORIGIN
+
+    freezer.move_to("2027-01-01 12:00:00")
+    url = f"{H5_ORIGIN}/contact-web/api/busi/qryBillInfo"
+    aioclient_mock.post(
+        url,
+        headers={"content-type": "application/json"},
+        json={"status": "701"},
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Expired session",
+        data={
+            "source": "portal",
+            "portal_mode": "h5",
+            "account": "19200000000",
+            "session": "old-session",
+        },
+    )
+    entry.add_to_hass(hass)
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert flow["context"]["source"] == "reauth"
+    assert flow["step_id"] == "h5_start"
+
+
 async def test_transient_auth_recovery_and_stale_package_cleanup(
     hass, aioclient_mock, freezer
 ):
