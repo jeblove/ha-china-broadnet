@@ -1,5 +1,6 @@
 """UI setup and reconfiguration for China Broadnet."""
 
+import logging
 import re
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -10,10 +11,7 @@ from aiohttp import CookieJar, DummyCookieJar
 
 from homeassistant.components import webhook
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigFlow
-from homeassistant.helpers.aiohttp_client import (
-    async_create_clientsession,
-    async_get_clientsession,
-)
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
@@ -61,6 +59,7 @@ from .usage import amount, group_for, make_report
 MANUAL_KEYS = ("balance", *TRAFFIC_KEYS)
 TEMPLATE_KEYS = ("balance_template", "traffic_template")
 SMS_VALIDITY = 300
+_LOGGER = logging.getLogger(__name__)
 
 
 class ChinaBroadnetConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -77,6 +76,7 @@ class ChinaBroadnetConfigFlow(ConfigFlow, domain=DOMAIN):
         self._sms_timer_path = ""
         self._sms_until = 0.0
         self._remove_sms_timer = None
+        self._h5_jar = CookieJar()
         self._desktop_jar: CookieJar | None = None
         self._image_path = ""
         self._image_until = 0.0
@@ -134,14 +134,23 @@ class ChinaBroadnetConfigFlow(ConfigFlow, domain=DOMAIN):
         return await self.async_step_desktop_start()
 
     @asynccontextmanager
-    async def _async_desktop_http(self):
-        http = async_create_clientsession(
-            self.hass, auto_cleanup=False, cookie_jar=self._desktop_jar
-        )
+    async def _async_flow_http(self, jar: CookieJar):
+        http = async_create_clientsession(self.hass, auto_cleanup=False, cookie_jar=jar)
         try:
             yield http
         finally:
             http.detach()
+
+    @asynccontextmanager
+    async def _async_desktop_http(self):
+        async with self._async_flow_http(self._desktop_jar) as http:
+            yield http
+
+    @asynccontextmanager
+    async def _async_h5_http(self):
+        # A fresh jar per flow keeps a month-old carrier cookie out of this login.
+        async with self._async_flow_http(self._h5_jar) as http:
+            yield http
 
     async def _async_login_start(self, step_id, user_input, suggested=None):
         desktop = step_id == "desktop_start"
@@ -217,7 +226,8 @@ class ChinaBroadnetConfigFlow(ConfigFlow, domain=DOMAIN):
                 async with self._async_desktop_http() as http:
                     await async_desktop_send_sms(http, account)
             else:
-                await async_h5_send_sms(async_get_clientsession(self.hass), account)
+                async with self._async_h5_http() as http:
+                    await async_h5_send_sms(http, account)
         except PortalCodeError:
             return "sms_rejected"
         except PortalChallengeError:
@@ -235,7 +245,7 @@ class ChinaBroadnetConfigFlow(ConfigFlow, domain=DOMAIN):
         return None
 
     async def async_step_h5_code(self, user_input=None):
-        """Verify the login code and check an authenticated balance."""
+        """Verify the login code and finish with the authenticated session."""
         if self._login_data is None:
             return await self.async_step_h5_start()
         settings = self._login_data
@@ -253,7 +263,6 @@ class ChinaBroadnetConfigFlow(ConfigFlow, domain=DOMAIN):
             elif "session" not in settings and not re.fullmatch(r"[0-9]{4,8}", code):
                 errors["code"] = "invalid_sms_code"
             else:
-                http = async_get_clientsession(self.hass)
                 try:
                     if "session" not in settings:
                         if desktop:
@@ -267,13 +276,12 @@ class ChinaBroadnetConfigFlow(ConfigFlow, domain=DOMAIN):
                                     )
                                 )
                         else:
-                            settings.update(
-                                await async_h5_login(http, settings["account"], code)
-                            )
-                    client = PortalClient(http, settings)
-                    await client.async_balance()
-                    if client.cookie is not None:
-                        settings["cookie"] = client.cookie
+                            async with self._async_h5_http() as http:
+                                settings.update(
+                                    await async_h5_login(
+                                        http, settings["account"], code
+                                    )
+                                )
                 except PortalCodeError:
                     if desktop:
                         errors["base"] = "invalid_desktop_codes"
@@ -284,7 +292,8 @@ class ChinaBroadnetConfigFlow(ConfigFlow, domain=DOMAIN):
                     errors["base"] = "portal_auth_failed"
                 except PortalChallengeError:
                     errors["base"] = "portal_challenge"
-                except PortalError:
+                except PortalError as err:
+                    _LOGGER.warning("China Broadnet login failed: %s", err)
                     errors["base"] = "cannot_connect"
                 else:
                     if self._remove_sms_timer:

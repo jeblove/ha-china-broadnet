@@ -599,6 +599,84 @@ async def test_h5_sms_login_and_reauthentication(hass, aioclient_mock, freezer):
     assert state(hass, entry, "balance") == "0.0"
 
 
+async def test_h5_login_completes_without_initial_balance(
+    hass, aioclient_mock, freezer
+):
+    """A flaky account query must not force another SMS code."""
+    from custom_components.china_broadnet.portal import H5_ORIGIN
+
+    freezer.move_to("2026-11-09 00:00:00")
+    api = f"{H5_ORIGIN}/contact-web/api"
+    headers = {"content-type": "application/json"}
+    aioclient_mock.post(
+        f"{api}/login/getVerifyCode", json={"status": "000000"}, headers=headers
+    )
+    form = await start_flow(hass, "h5_start")
+    form = await submit(
+        hass,
+        form,
+        {"name": "Login only", "account": "19200000000", "consent": True},
+    )
+    aioclient_mock.post(
+        f"{api}/login/gwLogin",
+        json={"status": "000000", "data": {"sessionId": "h5-session"}},
+        headers=headers,
+    )
+    aioclient_mock.post(
+        f"{api}/busi/qryBillInfo", json={"status": "ERR"}, headers=headers
+    )
+    result = await submit(hass, form, {"code": "123456"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].data["session"] == "h5-session"
+
+
+async def test_h5_login_ignores_shared_session_cookies(hass, aioclient_mock, freezer):
+    """A stale carrier cookie in the HA-wide session must not reach a new login."""
+    from http.cookies import SimpleCookie
+
+    from yarl import URL
+
+    from custom_components.china_broadnet.portal import H5_ORIGIN
+    from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+    freezer.move_to("2026-11-09 00:00:00")
+    shared = async_get_clientsession(hass)
+    shared.cookie_jar.update_cookies(
+        SimpleCookie("SERVERID=stale; Path=/"), URL(H5_ORIGIN)
+    )
+    api = f"{H5_ORIGIN}/contact-web/api"
+    headers = {"content-type": "application/json"}
+    aioclient_mock.post(
+        f"{api}/login/getVerifyCode", json={"status": "000000"}, headers=headers
+    )
+    form = await start_flow(hass, "h5_start")
+    form = await submit(
+        hass,
+        form,
+        {"name": "Fresh cookies", "account": "19200000000", "consent": True},
+    )
+    aioclient_mock.post(
+        f"{api}/login/gwLogin",
+        json={"status": "000000", "data": {"sessionId": "h5-session"}},
+        headers=headers,
+    )
+    aioclient_mock.post(
+        f"{api}/busi/qryBillInfo",
+        json={"status": "000000", "data": {"balance": "1.00"}},
+        headers=headers,
+    )
+    mock_resources(aioclient_mock, f"{api}/busi/qryBillInfo")
+    result = await submit(hass, form, {"code": "123456"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    phantom_calls = [
+        call
+        for call in aioclient_mock.mock_calls
+        if str(call[1]).endswith("/login/gwLogin")
+    ]
+    assert phantom_calls
+    assert all("Cookie" not in call[3] for call in phantom_calls)
+
+
 async def test_desktop_captcha_shows_image_then_requests_sms(
     hass, aioclient_mock, monkeypatch, freezer
 ):
