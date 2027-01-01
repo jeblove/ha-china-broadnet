@@ -1,2 +1,5 @@
+# Home Assistant 2026.10.2 pins this; without it a fresh install picks a newer
+# habluetooth and breaks the Bluetooth test fixtures.
+habluetooth==7.1.2
 pytest-homeassistant-custom-component==0.13.373
 ruff==0.15.12
