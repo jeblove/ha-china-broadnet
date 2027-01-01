@@ -1,7 +1,6 @@
 name: Validate integration
 
 on:
-  # Self-hosted jobs run only for branches pushed to this repository.
   push:
     branches: [main, "feature/**"]
   workflow_dispatch:
@@ -11,7 +10,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
@@ -19,7 +18,7 @@ jobs:
           version: "0.12.23"
       - name: Run Ruff and pytest
         run: |
-          # Recorder needs a newer SQLite than the self-hosted runner provides.
+          # Recorder needs a newer SQLite than the runner's system Python provides.
           uv venv --python 3.14.7 --managed-python .venv
           uv pip install --python .venv/bin/python -r requirements-dev.txt
           .venv/bin/ruff check .
@@ -43,7 +42,7 @@ jobs:
           tar -xzf "$hacs/source.tar.gz" --strip-components=1 -C "$hacs"
           PYTHONPATH="$hacs" .venv/bin/python "$hacs/action/action.py"
   hassfest:
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
