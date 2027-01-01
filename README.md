@@ -56,3 +56,14 @@ China Broadnet is a Home Assistant integration for China Broadnet mobile subscri
 HA 配置项保存手机号和会话凭据，配置与历史读数可能进入 HA 备份。反馈问题时使用集成提供的脱敏诊断，分享前检查内容。Webhook 地址和登录验证码请妥善保管。
 
 [版本记录](https://github.com/jeblove/ha-china-broadnet/blob/main/CHANGELOG.md) · [数据源与验证范围](https://github.com/jeblove/ha-china-broadnet/blob/main/docs/data-sources.md) · [开发与测试](https://github.com/jeblove/ha-china-broadnet/blob/main/CONTRIBUTING.md)
+
+## 免责声明
+
+本项目由个人维护，与中国广电没有隶属或合作关系；名称和图标仅用于识别。使用前请确认你的用法符合适用法律和运营商条款。
+
+- 登录和数据查询沿用广电移动网页流程，并非运营商提供的正式第三方接口；网页协议、短信内容或会话规则变化时可能失效，读数也可能与官方渠道不同。
+- 登录和重新登录会请求短信验证码；短信验证码和图形验证码由用户在 HA 中手动输入；短信费用、发送频率和运营商风控按运营方规则处理，请确认号码和套餐允许这种用法。
+- 手机号、会话数据会保存在 HA 配置中，也可能进入备份；请避免公开这些凭据。
+- 余额和流量读数仅供个人参考，可能延迟、缺项或与官方 App 不同，不宜作为缴费、财务、法律或紧急情况的唯一依据。
+
+项目按现状提供；许可和责任条款见 [LICENSE](LICENSE)，完整中英文说明见[免责声明](DISCLAIMER.md)。本说明不是法律意见。
